@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能批量去黑底工具 (ZIP打包版)</title>
+    <!-- 引入 JSZip 库用于前端打包 -->
+    <script src="https://cdn.bootcdn.net/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; padding: 20px; background: #f0f2f5; color: #333; }
+        h2 { text-align: center; color: #1a1a1a; }
+        
+        .top-bar { background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); margin-bottom: 20px; display: flex; flex-wrap: wrap; gap: 20px; align-items: center; justify-content: center; }
+        .upload-btn { background: #007bff; color: #fff; padding: 10px 20px; border-radius: 5px; cursor: pointer; font-weight: bold; transition: 0.2s; }
+        .upload-btn:hover { background: #0056b3; }
+        .control-group { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+        input[type="range"] { width: 120px; }
+        .action-btn { background: #28a745; color: #fff; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; transition: 0.2s; }
+        .action-btn:hover { background: #218838; }
+        .action-btn:disabled { background: #ccc; cursor: not-allowed; }
+
+        .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 20px; }
+        .card { background: #fff; border-radius: 10px; padding: 15px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); display: flex; flex-direction: column; align-items: center; }
+        .card-header { width: 100%; display: flex; justify-content: space-between; font-size: 12px; color: #666; margin-bottom: 10px; border-bottom: 1px solid #eee; padding-bottom: 5px; word-break: break-all; }
+        .img-container { display: flex; gap: 10px; margin-bottom: 15px; }
+        .img-box { display: flex; flex-direction: column; align-items: center; font-size: 12px; color: #888; }
+        canvas { width: 80px; height: 80px; border: 1px solid #ddd; background: repeating-conic-gradient(#e0e0e0 0% 25%, #fff 0% 50%) 50% / 10px 10px; image-rendering: pixelated; border-radius: 4px; }
+        
+        .dl-btn { width: 100%; padding: 8px; background: #17a2b8; color: #fff; border: none; border-radius: 5px; cursor: pointer; font-size: 14px; margin-top: auto; }
+        .dl-btn:hover { background: #138496; }
+        .dl-btn:disabled { background: #e2e2e2; color: #999; }
+    </style>
+</head>
+<body>
+    <h2>批量智能去黑底工具</h2>
+    <p style="text-align:center; font-size:14px; color:#666;">采用 BFS 漫水填充算法，完美去除外围黑框，保留内部黑字。</p>
+
+    <div class="top-bar">
+        <label class="upload-btn">
+            📁 选择多张图片
+            <input type="file" id="fileInput" accept="image/png" multiple style="display: none;">
+        </label>
+
+        <div class="control-group">
+            <span>黑色容忍度:</span>
+            <input type="range" id="threshold" min="10" max="150" value="60">
+            <span id="thresholdVal">60</span>
+        </div>
+
+        <div class="control-group">
+            <span>边缘收缩:</span>
+            <input type="range" id="shrink" min="0" max="3" value="1">
+            <span id="shrinkVal">1px</span>
+        </div>
+
+        <button class="action-btn" id="processAllBtn" disabled>一键处理全部</button>
+        <button class="action-btn" id="downloadAllBtn" disabled style="background: #e67e22;">打包为 ZIP 下载</button>
+    </div>
+
+    <div class="gallery" id="gallery"></div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const gallery = document.getElementById('gallery');
+        const processAllBtn = document.getElementById('processAllBtn');
+        const downloadAllBtn = document.getElementById('downloadAllBtn');
+        
+        let imageItems = []; 
+
+        document.getElementById('threshold').addEventListener('input', e => document.getElementById('thresholdVal').innerText = e.target.value);
+        document.getElementById('shrink').addEventListener('input', e => document.getElementById('shrinkVal').innerText = e.target.value + 'px');
+
+        fileInput.addEventListener('change', (e) => {
+            const files = Array.from(e.target.files);
+            if (files.length === 0) return;
+
+            files.forEach(file => {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        addImageToGallery(file.name, img);
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            });
+            fileInput.value = '';
+        });
+
+        function addImageToGallery(fileName, img) {
+            const itemId = 'item_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+            const card = document.createElement('div');
+            card.className = 'card';
+            card.innerHTML = `
+                <div class="card-header"><span>${fileName}</span></div>
+                <div class="img-container">
+                    <div class="img-box">
+                        <canvas id="${itemId}_orig"></canvas>
+                        <span>原图</span>
+                    </div>
+                    <div class="img-box">
+                        <canvas id="${itemId}_proc"></canvas>
+                        <span>处理后</span>
+                    </div>
+                </div>
+                <button class="dl-btn" id="${itemId}_btn" disabled>等待处理</button>
+            `;
+            gallery.appendChild(card);
+
+            const cvsOrig = document.getElementById(`${itemId}_orig`);
+            const cvsProc = document.getElementById(`${itemId}_proc`);
+            
+            cvsOrig.width = cvsProc.width = img.width;
+            cvsOrig.height = cvsProc.height = img.height;
+
+            const ctxOrig = cvsOrig.getContext('2d');
+            ctxOrig.drawImage(img, 0, 0);
+
+            const itemData = {
+                id: itemId,
+                fileName: fileName,
+                width: img.width,
+                height: img.height,
+                originalData: ctxOrig.getImageData(0, 0, img.width, img.height),
+                processedBlob: null 
+            };
+            imageItems.push(itemData);
+
+            processAllBtn.disabled = false;
+            downloadAllBtn.disabled = false;
+        }
+
+        function processPixelData(width, height, origData, threshold, shrinkPx) {
+            const imgData = new ImageData(new Uint8ClampedArray(origData.data), width, height);
+            const data = imgData.data;
+            const visited = new Uint8Array(width * height);
+            const queue = [];
+
+            for (let x = 0; x < width; x++) {
+                queue.push(x, 0);
+                queue.push(x, height - 1);
+            }
+            for (let y = 1; y < height - 1; y++) {
+                queue.push(0, y);
+                queue.push(width - 1, y);
+            }
+
+            let head = 0;
+            while (head < queue.length) {
+                const x = queue[head++];
+                const y = queue[head++];
+                const idx = y * width + x;
+
+                if (visited[idx]) continue;
+                visited[idx] = 1;
+
+                const pIdx = idx * 4;
+                const r = data[pIdx], g = data[pIdx + 1], b = data[pIdx + 2], a = data[pIdx + 3];
+
+                if (a === 0) continue;
+                const brightness = (r + g + b) / 3;
+                if (brightness > threshold) continue; 
+
+                data[pIdx + 3] = 0;
+
+                if (x > 0) queue.push(x - 1, y);
+                if (x < width - 1) queue.push(x + 1, y);
+                if (y > 0) queue.push(x, y - 1);
+                if (y < height - 1) queue.push(x, y + 1);
+            }
+
+            if (shrinkPx > 0) {
+                const temp = new Uint8ClampedArray(data);
+                for (let y = 0; y < height; y++) {
+                    for (let x = 0; x < width; x++) {
+                        const idx = (y * width + x) * 4;
+                        if (temp[idx + 3] === 0) continue;
+                        
+                        let shouldErase = false;
+                        for (let dy = -shrinkPx; dy <= shrinkPx; dy++) {
+                            for (let dx = -shrinkPx; dx <= shrinkPx; dx++) {
+                                const nx = x + dx, ny = y + dy;
+                                if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+                                    if (temp[(ny * width + nx) * 4 + 3] === 0) {
+                                        shouldErase = true; break;
+                                    }
+                                }
+                            }
+                            if (shouldErase) break;
+                        }
+                        if (shouldErase) data[idx + 3] = 0;
+                    }
+                }
+            }
+            return imgData;
+        }
+
+        function canvasToBlob(canvas) {
+            return new Promise(resolve => {
+                canvas.toBlob(blob => resolve(blob), 'image/png');
+            });
+        }
+
+        processAllBtn.addEventListener('click', async () => {
+            const threshold = parseInt(document.getElementById('threshold').value);
+            const shrinkPx = parseInt(document.getElementById('shrink').value);
+            
+            processAllBtn.innerText = '处理中...';
+            processAllBtn.disabled = true;
+            downloadAllBtn.disabled = true;
+
+            for (let item of imageItems) {
+                const cvsProc = document.getElementById(`${item.id}_proc`);
+                const ctxProc = cvsProc.getContext('2d');
+                
+                const processedImgData = processPixelData(item.width, item.height, item.originalData, threshold, shrinkPx);
+                ctxProc.putImageData(processedImgData, 0, 0);
+                
+                item.processedBlob = await canvasToBlob(cvsProc);
+
+                const dlBtn = document.getElementById(`${item.id}_btn`);
+                dlBtn.disabled = false;
+                dlBtn.innerText = '下载单张';
+                dlBtn.style.background = '#28a745';
+                dlBtn.onclick = () => {
+                    const link = document.createElement('a');
+                    let safeName = item.fileName;
+                    if (!safeName.toLowerCase().endsWith('.png')) safeName += '.png';
+                    link.download = safeName; 
+                    
+                    link.href = URL.createObjectURL(item.processedBlob);
+                    link.click();
+                };
+            }
+
+            processAllBtn.innerText = '一键处理全部';
+            processAllBtn.disabled = false;
+            downloadAllBtn.disabled = false;
+        });
+
+        downloadAllBtn.addEventListener('click', async () => {
+            const processedItems = imageItems.filter(item => item.processedBlob);
+            if (processedItems.length === 0) {
+                alert('请先点击"一键处理全部"生成图片！');
+                return;
+            }
+
+            downloadAllBtn.innerText = '正在打包...';
+            downloadAllBtn.disabled = true;
+
+            const zip = new JSZip();
+
+            processedItems.forEach(item => {
+                let safeName = item.fileName;
+                if (!safeName.toLowerCase().endsWith('.png')) safeName += '.png';
+                zip.file(safeName, item.processedBlob);
+            });
+
+            zip.generateAsync({ type: "blob" }).then(function (content) {
+                const link = document.createElement('a');
+                link.download = 'processed_images.zip'; // 压缩包本身的命名
+                link.href = URL.createObjectURL(content);
+                link.click();
+                
+                downloadAllBtn.innerText = '打包为 ZIP 下载';
+                downloadAllBtn.disabled = false;
+            });
+        });
+    </script>
+</body>
+</html>
